@@ -1,1 +1,265 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ScreenVault - Akıllı Ekran Görüntüsü Kasası</title>
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <style>
+    :root {
+      --bg: #f5f6fa;
+      --card: #ffffff;
+      --text: #18181b;
+      --muted: #6b7280;
+      --primary: #5b3df5;
+      --primary-hover: #492be0;
+      --border: #e5e7eb;
+    }
+    body.dark {
+      --bg: #0f1117;
+      --card: #181b24;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --border: #2a2f3d;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .app { max-width: 720px; margin: 0 auto; }
+    .top {
+      display: flex; justify-content: space-between; align-items: center;
+      background: var(--card); padding: 14px 16px; border-radius: 16px;
+      border: 1px solid var(--border); margin-bottom: 14px;
+    }
+    .brand { font-weight: 700; font-size: 18px; }
+    .actions button {
+      background: transparent; border: 1px solid var(--border); color: var(--text);
+      border-radius: 10px; padding: 8px 10px; cursor: pointer; margin-left: 6px;
+    }
+    .search {
+      width: 100%; padding: 12px 14px; border-radius: 12px;
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+      font-size: 15px; margin-bottom: 14px;
+    }
+    .drop {
+      background: var(--card); border: 2px dashed var(--border); border-radius: 16px;
+      padding: 24px; text-align: center; margin-bottom: 14px;
+    }
+    .btn {
+      background: var(--primary); color: #fff; border: 0; border-radius: 12px;
+      padding: 12px 18px; font-weight: 600; cursor: pointer; font-size: 15px;
+    }
+    .btn:hover { background: var(--primary-hover); }
+    .cats { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 12px; }
+    .cat {
+      background: var(--card); border: 1px solid var(--border); color: var(--text);
+      border-radius: 999px; padding: 7px 14px; white-space: nowrap; cursor: pointer; font-size: 13px;
+    }
+    .cat.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      overflow: hidden; display: flex; flex-direction: column;
+    }
+    .card img { width: 100%; height: 150px; object-fit: cover; background: #111; }
+    .card-body { padding: 12px; font-size: 13px; }
+    .badge {
+      display: inline-block; background: rgba(91,61,245,.12); color: var(--primary);
+      padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-bottom: 6px;
+    }
+    .ocr { color: var(--muted); max-height: 70px; overflow: hidden; white-space: pre-wrap; }
+    .del { margin-top: 8px; background: #ef4444; color: #fff; border: 0; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+    .status { font-size: 13px; color: var(--muted); margin: 8px 0 12px; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="top">
+      <div class="brand">ScreenVault</div>
+      <div class="actions">
+        <button id="exportBtn" title="Yedekle">JSON</button>
+        <button id="importBtn" title="Geri Yükle">Yükle</button>
+        <button id="themeBtn" title="Tema">Tema</button>
+      </div>
+    </div>
 
+    <input id="searchInput" class="search" placeholder="Yazılarda veya notlarda ara..." />
+
+    <div class="drop">
+      <p style="margin:0 0 10px;color:var(--muted)">Ekran görüntüsü seç; içindeki yazıyı okuyup otomatik kategorize edeyim.</p>
+      <button id="pickBtn" class="btn">+ Ekran Görüntüsü Ekle</button>
+      <input id="fileInput" type="file" accept="image/*" hidden />
+      <input id="importInput" type="file" accept="application/json" hidden />
+    </div>
+
+    <div class="cats" id="cats"></div>
+    <div class="status" id="status">0 kayıt</div>
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <script>
+    const DB_NAME = "screenvault_db";
+    const STORE = "items";
+    const CATEGORIES = ["Tümü", "Finans / Borsa", "Yemek Tarifi", "Alışveriş", "Teknoloji", "Genel"];
+    let activeCat = "Tümü";
+    let items = [];
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: "id" });
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function loadItems() {
+      const db = await openDB();
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE, "readonly");
+        const req = tx.objectStore(STORE).getAll();
+        req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.id - a.id));
+      });
+    }
+
+    async function saveItem(item) {
+      const db = await openDB();
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE, "readwrite");
+        tx.objectStore(STORE).put(item);
+        tx.oncomplete = resolve;
+      });
+    }
+
+    async function deleteItem(id) {
+      const db = await openDB();
+      return new Promise((resolve) => {
+        const tx = db.transaction(STORE, "readwrite");
+        tx.objectStore(STORE).delete(id);
+        tx.oncomplete = resolve;
+      });
+    }
+
+    function guessCategory(text) {
+      const t = text.toLowerCase();
+      if (/borsa|hisse|bist|altın|dolar|btc|kripto|temettü|grafik/.test(t)) return "Finans / Borsa";
+      if (/tarif|malzeme|kaşık|bardak|fırın|tuz|yemek|tatlı/.test(t)) return "Yemek Tarifi";
+      if (/indirim|sepet|tl|₺|kargo|fiyat|kupon|satın/.test(t)) return "Alışveriş";
+      if (/kod|python|api|github|linux|windows|ai|yapay zeka/.test(t)) return "Teknoloji";
+      return "Genel";
+    }
+
+    function fileToDataUrl(file) {
+      return new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function renderCats() {
+      const el = document.getElementById("cats");
+      el.innerHTML = "";
+      CATEGORIES.forEach((c) => {
+        const b = document.createElement("button");
+        b.className = "cat" + (c === activeCat ? " active" : "");
+        b.textContent = c;
+        b.onclick = () => { activeCat = c; renderCats(); renderGrid(); };
+        el.appendChild(b);
+      });
+    }
+
+    function renderGrid() {
+      const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const filtered = items.filter((it) => {
+        const catOk = activeCat === "Tümü" || it.category === activeCat;
+        const qOk = !q || (it.text || "").toLowerCase().includes(q) || (it.category || "").toLowerCase().includes(q);
+        return catOk && qOk;
+      });
+
+      document.getElementById("status").textContent = `${filtered.length} kayıt`;
+      const grid = document.getElementById("grid");
+      grid.innerHTML = "";
+
+      filtered.forEach((it) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <img src="${it.image}" alt="" />
+          <div class="card-body">
+            <span class="badge">${it.category}</span>
+            <div class="ocr">${(it.text || "Metin bulunamadı").replace(/</g, "&lt;")}</div>
+            <button class="del" data-id="${it.id}">Sil</button>
+          </div>
+        `;
+        card.querySelector(".del").onclick = async () => {
+          await deleteItem(it.id);
+          items = await loadItems();
+          renderGrid();
+        };
+        grid.appendChild(card);
+      });
+    }
+
+    document.getElementById("pickBtn").onclick = () => document.getElementById("fileInput").click();
+    document.getElementById("fileInput").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const status = document.getElementById("status");
+      status.textContent = "Görsel okunuyor (OCR)...";
+      const image = await fileToDataUrl(file);
+      let text = "";
+      try {
+        const res = await Tesseract.recognize(image, "tur+eng");
+        text = (res.data.text || "").trim();
+      } catch {
+        text = "";
+      }
+      const item = {
+        id: Date.now(),
+        image,
+        text,
+        category: guessCategory(text)
+      };
+      await saveItem(item);
+      items = await loadItems();
+      renderGrid();
+      e.target.value = "";
+    };
+
+    document.getElementById("searchInput").oninput = renderGrid;
+    document.getElementById("themeBtn").onclick = () => document.body.classList.toggle("dark");
+
+    document.getElementById("exportBtn").onclick = () => {
+      const blob = new Blob([JSON.stringify(items)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "screenvault-yedek.json";
+      a.click();
+    };
+
+    document.getElementById("importBtn").onclick = () => document.getElementById("importInput").click();
+    document.getElementById("importInput").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const data = JSON.parse(await file.text());
+      if (Array.isArray(data)) {
+        for (const it of data) await saveItem(it);
+        items = await loadItems();
+        renderGrid();
+      }
+      e.target.value = "";
+    };
+
+    (async () => {
+      renderCats();
+      items = await loadItems();
+      renderGrid();
+    })();
+  </script>
+</body>
+</html>
