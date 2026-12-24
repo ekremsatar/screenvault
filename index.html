@@ -33,12 +33,15 @@
     .top {
       display: flex; justify-content: space-between; align-items: center;
       background: var(--card); padding: 14px 16px; border-radius: 16px;
-      border: 1px solid var(--border); margin-bottom: 14px;
+      border: 1px solid var(--border); margin-bottom: 14px; gap: 8px; flex-wrap: wrap;
     }
     .brand { font-weight: 700; font-size: 18px; }
     .actions button {
       background: transparent; border: 1px solid var(--border); color: var(--text);
       border-radius: 10px; padding: 8px 10px; cursor: pointer; margin-left: 6px;
+    }
+    .actions button.sync {
+      background: var(--primary); color: #fff; border-color: var(--primary); font-weight: 600;
     }
     .search {
       width: 100%; padding: 12px 14px; border-radius: 12px;
@@ -69,7 +72,7 @@
     .card-body { padding: 12px; font-size: 13px; }
     .badge {
       display: inline-block; background: rgba(91,61,245,.12); color: var(--primary);
-      padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-bottom: 6px;
+      padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; margin-bottom: 6px; margin-right: 4px;
     }
     .ocr { color: var(--muted); max-height: 70px; overflow: hidden; white-space: pre-wrap; }
     .del { margin-top: 8px; background: #ef4444; color: #fff; border: 0; border-radius: 8px; padding: 6px 10px; cursor: pointer; }
@@ -81,6 +84,7 @@
     <div class="top">
       <div class="brand">ScreenVault</div>
       <div class="actions">
+        <button id="syncBtn" class="sync" title="Telegram Kasasından Çek">Telegram Senkron</button>
         <button id="exportBtn" title="Yedekle">JSON</button>
         <button id="importBtn" title="Geri Yükle">Yükle</button>
         <button id="themeBtn" title="Tema">Tema</button>
@@ -104,6 +108,7 @@
   <script>
     const DB_NAME = "screenvault_db";
     const STORE = "items";
+    const VAULT_EXEC_URL = "https://script.google.com/macros/s/AKfycbyITrVriIXHWvOSStja-GahOr85UIg19-w9Wm_sVi-4PeIp-JH0VgnBe-AKWerVPP3dhQ/exec";
     const CATEGORIES = ["Tümü", "Finans / Borsa", "Yemek Tarifi", "Alışveriş", "Teknoloji", "Genel"];
     let activeCat = "Tümü";
     let items = [];
@@ -122,7 +127,7 @@
       return new Promise((resolve) => {
         const tx = db.transaction(STORE, "readonly");
         const req = tx.objectStore(STORE).getAll();
-        req.onsuccess = () => resolve((req.result || []).sort((a, b) => b.id - a.id));
+        req.onsuccess = () => resolve((req.result || []).sort((a, b) => Number(b.id) - Number(a.id)));
       });
     }
 
@@ -145,12 +150,60 @@
     }
 
     function guessCategory(text) {
-      const t = text.toLowerCase();
+      const t = (text || "").toLowerCase();
       if (/borsa|hisse|bist|altın|dolar|btc|kripto|temettü|grafik/.test(t)) return "Finans / Borsa";
       if (/tarif|malzeme|kaşık|bardak|fırın|tuz|yemek|tatlı/.test(t)) return "Yemek Tarifi";
       if (/indirim|sepet|tl|₺|kargo|fiyat|kupon|satın/.test(t)) return "Alışveriş";
       if (/kod|python|api|github|linux|windows|ai|yapay zeka/.test(t)) return "Teknoloji";
       return "Genel";
+    }
+
+    function normalizeTelegramItem(raw) {
+      const image = raw.image || raw.imageUrl || "";
+      const text = (raw.text || "").trim();
+      const id = raw.id ? `tg_${raw.id}` : `tg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      return {
+        id,
+        image,
+        text,
+        category: raw.category || guessCategory(text),
+        source: raw.source || "telegram"
+      };
+    }
+
+    async function syncFromTelegram(silent = false) {
+      const status = document.getElementById("status");
+      try {
+        if (!silent) status.textContent = "Telegram kasası senkronize ediliyor...";
+        const res = await fetch(VAULT_EXEC_URL, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const remoteList = await res.json();
+        if (!Array.isArray(remoteList)) return;
+
+        const existingKeys = new Set(items.map((x) => String(x.id)));
+        const existingUrls = new Set(items.map((x) => x.image).filter(Boolean));
+        let added = 0;
+
+        for (const raw of remoteList) {
+          const norm = normalizeTelegramItem(raw);
+          if (!norm.image) continue;
+          if (existingKeys.has(String(norm.id)) || existingUrls.has(norm.image)) continue;
+          await saveItem(norm);
+          existingKeys.add(String(norm.id));
+          existingUrls.add(norm.image);
+          added++;
+        }
+
+        items = await loadItems();
+        renderGrid();
+        if (!silent) {
+          status.textContent = added > 0
+            ? `${added} yeni Telegram kaydı eklendi (${items.length} toplam)`
+            : `Güncel (${items.length} kayıt)`;
+        }
+      } catch (err) {
+        if (!silent) status.textContent = `Telegram senkron hatası: ${err.message}`;
+      }
     }
 
     function fileToDataUrl(file) {
@@ -188,10 +241,11 @@
       filtered.forEach((it) => {
         const card = document.createElement("div");
         card.className = "card";
+        const srcBadge = it.source === "telegram" ? `<span class="badge">Telegram</span>` : "";
         card.innerHTML = `
           <img src="${it.image}" alt="" />
           <div class="card-body">
-            <span class="badge">${it.category}</span>
+            <span class="badge">${it.category}</span>${srcBadge}
             <div class="ocr">${(it.text || "Metin bulunamadı").replace(/</g, "&lt;")}</div>
             <button class="del" data-id="${it.id}">Sil</button>
           </div>
@@ -205,6 +259,7 @@
       });
     }
 
+    document.getElementById("syncBtn").onclick = () => syncFromTelegram(false);
     document.getElementById("pickBtn").onclick = () => document.getElementById("fileInput").click();
     document.getElementById("fileInput").onchange = async (e) => {
       const file = e.target.files[0];
@@ -223,7 +278,8 @@
         id: Date.now(),
         image,
         text,
-        category: guessCategory(text)
+        category: guessCategory(text),
+        source: "local"
       };
       await saveItem(item);
       items = await loadItems();
@@ -259,6 +315,7 @@
       renderCats();
       items = await loadItems();
       renderGrid();
+      await syncFromTelegram(true);
     })();
   </script>
 </body>
